@@ -1,0 +1,24 @@
+# Keil build outputs
+Objects/
+Listings/
+*.uvguix.*
+*.uvoptx
+*.bak_*
+build_test.log
+*.hex
+*.axf
+*.bin
+*.map
+*.lst
+
+# Large reference files
+*.pdf
+
+# OS
+Thumbs.db
+Desktop.ini
+
+# Secrets
+*.key
+*.pem
+.env
