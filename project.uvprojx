@@ -339,7 +339,7 @@
               <MiscControls></MiscControls>
               <Define>AT32F435RGT7,USE_STDPERIPH_DRIVER,AT_START_F435_V1</Define>
               <Undefine></Undefine>
-              <IncludePath>.\CMSIS;.\Firmware;.\User;.\hardware;.\software</IncludePath>
+              <IncludePath>.\CMSIS;.\Firmware;.\User;.\MyDriver;.\hardware;.\software</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -742,6 +742,31 @@
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\User\main.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>MyDriver</GroupName>
+          <Files>
+            <File>
+              <FileName>Drv_ledSign.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\MyDriver\Drv_ledSign.c</FilePath>
+            </File>
+            <File>
+              <FileName>Drv_ledSign.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\MyDriver\Drv_ledSign.h</FilePath>
+            </File>
+            <File>
+              <FileName>Drv_dataDisplay.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\MyDriver\Drv_dataDisplay.c</FilePath>
+            </File>
+            <File>
+              <FileName>Drv_dataDisplay.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\MyDriver\Drv_dataDisplay.h</FilePath>
             </File>
           </Files>
         </Group>
