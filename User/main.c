@@ -11,6 +11,7 @@ int main(void)
 	//Drv_ledSign_OFF();
   while(1)
   {
-
+    Drv_LedSign_Blink(100);
+    
   }
 }

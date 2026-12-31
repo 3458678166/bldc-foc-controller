@@ -32,7 +32,9 @@ extern "C" {
   * @retval none
   */
 void Drv_ledSign_Init(void);
-
+void Drv_gpio_LedSign_Init(void);
+void Drv_Tmr6_LedSign_Init(void);
+void Drv_Tmr6_LedSign_ISR(void);
 /**
   * @brief  点亮指示灯
   * @param  none
@@ -47,19 +49,6 @@ void Drv_ledSign_ON(void);
   */
 void Drv_ledSign_OFF(void);
 
-/**
-  * @brief  非阻塞闪烁（以 ms 为半周期翻转一次）
-  * @note   基于 SysTick 1ms 时基计数，函数不阻塞；需在主循环中反复调用，
-  *         例如 while(1) { Drv_ledSign_Blink(500U); } 每 500ms 翻转一次。
-  *         ms 为 0 时关闭闪烁并熄灭指示灯。
-  * @param  ms 闪烁半周期，单位毫秒
-  * @retval none
-  */
-void Drv_ledSign_Blink(uint16_t ms);
-
-#ifdef __cplusplus
-}
-#endif
-
+void Drv_LedSign_Blink(uint16_t ms);
 #endif /* __DRV_LEDSIGN_H */
 
