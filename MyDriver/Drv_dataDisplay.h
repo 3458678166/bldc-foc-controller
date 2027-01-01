@@ -44,7 +44,23 @@ void Drv_Usart1_Init(void);
 void Drv_DMA1_Init(void);
 
 /**
-  * @brief  通过 DMA 发送一串数据（非阻塞）
+  * @brief  阻塞式串口发送单个字符（while 等待发送缓冲空）
+  * @note   每调用一次只发送 1 个字节；发送多个字符请在外部循环调用。
+  * @param  data 待发送的单个字节
+  * @retval none
+  */
+void Drv_Usart1_SendData(uint8_t data);
+
+/**
+  * @brief  阻塞式串口发送一串字符串（以 '\0' 结尾）
+  * @note   内部循环调用 Drv_Usart1_SendData() 逐字节发送，直到遇到结束符。
+  * @param  str 待发送字符串首地址（需以 '\0' 结尾）
+  * @retval none
+  */
+void Drv_Usart1_SendString(const char *str);
+
+/**
+  * @brief  通过 DMA 发送一串数据（非阻塞，函数立即返回）
   * @param  data 待发送数据首地址（搬运期间不可修改）
   * @param  len  待发送字节数
   * @retval none

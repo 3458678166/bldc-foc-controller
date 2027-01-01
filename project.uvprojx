@@ -768,6 +768,16 @@
               <FileType>5</FileType>
               <FilePath>.\MyDriver\Drv_dataDisplay.h</FilePath>
             </File>
+            <File>
+              <FileName>MyDriver.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\MyDriver\MyDriver.c</FilePath>
+            </File>
+            <File>
+              <FileName>MyDriver.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\MyDriver\MyDriver.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

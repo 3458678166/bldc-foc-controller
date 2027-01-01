@@ -11,6 +11,7 @@
   */
 
 /* includes ------------------------------------------------------------------*/
+#include <stdio.h>                  /* 提供 printf / fputc 所需声明 */
 #include "at32f435_437.h"           /* AT32F435/437 设备头文件（含 GPIO/CRM/USART 库） */
 #include "Drv_dataDisplay.h"        /* 本驱动接口声明 */
 
@@ -153,60 +154,6 @@ void Drv_DMA1_Init(void)
 }
 
 /**
-  * @brief  通过 DMA 发送一串数据（非阻塞，函数立即返回）
-  * @note   数据由 DMA 逐字节搬到 USART1 的 dt 寄存器，搬运期间不得修改 data
-  *         指向的缓冲区（建议用全局或静态缓冲区，不要用栈上的局部数组）。
-  * @param  data 待发送数据首地址
-  * @param  len  待发送字节数
-  * @retval none
-  */
-void Drv_Usart1_SendDma(const uint8_t *data, uint16_t len)
-{
-  /* 保护 1：空指针或长度为 0 直接返回，避免 DMA 访问非法地址或空搬运 */
-  if((data == 0) || (len == 0))
-  {
-    return;
-  }
-
-  /* 保护 2：上一包 DMA 还在搬运时直接返回，避免覆盖正在发送的缓冲区 */
-  if(s_dma_tx_done == 0)
-  {
-    return;
-  }
-
-  s_dma_tx_done = 0;                                  /* 标记为忙 */
-
-  /* 1. 先关闭通道，地址和个数寄存器只允许在通道关闭时修改 */
-  dma_channel_enable(DISPLAY_DMA_CHANNEL, FALSE);
-
-  /* 2. 填入本次发送的源地址与字节数 */
-  DISPLAY_DMA_CHANNEL->maddr = (uint32_t)data;        /* 源地址：发送缓冲区 */
-  DISPLAY_DMA_CHANNEL->dtcnt_bit.cnt = len;           /* 传输个数：len 字节 */
-
-  /* 3. 清除上次传输留下的完成标志，避免立即误判完成 */
-  dma_flag_clear(DISPLAY_DMA_GL_FLAG);
-
-  /* 4. 启动通道，由 USART1 发送请求逐字节触发搬运 */
-  dma_channel_enable(DISPLAY_DMA_CHANNEL, TRUE);
-}
-
-/**
-  * @brief  DMA 发送完成中断回调，由 DMA1_Channel1_IRQHandler 调用
-  * @note   只清标志 + 关通道 + 置空闲标记，执行时间极短，不阻塞中断。
-  * @param  none
-  * @retval none
-  */
-void Drv_DMA1_TxIsr(void)
-{
-  if(dma_flag_get(DISPLAY_DMA_FDT_FLAG) != RESET)     /* 确认是传输完成中断 */
-  {
-    dma_flag_clear(DISPLAY_DMA_FDT_FLAG);             /* 清标志，否则反复进中断 */
-    dma_channel_enable(DISPLAY_DMA_CHANNEL, FALSE);   /* 关闭通道，下次发送需重新启动 */
-    s_dma_tx_done = 1;                                /* 标记空闲，允许下一次发送 */
-  }
-}
-
-/**
   * @brief  数据显示模块总初始化（串口 + DMA）
   * @note   顺序不可颠倒：DMA 依赖串口已配置并使能。
   * @param  none
@@ -216,4 +163,58 @@ void Drv_datadisplay_Init(void)
 {
   Drv_Usart1_Init();        /* 1. 先配好 USART1 引脚、参数并使能 */
   Drv_DMA1_Init();          /* 2. 再配 DMA1 通道1 绑定 USART1_TX 请求 */
+}
+
+/**
+  * @brief  阻塞式串口发送单个字符（while 等待发送缓冲空）
+  * @note   每调用一次只发送 1 个字节；连续发送多个字符请在外部循环调用。
+  *         等待的是 TDBE（发送数据缓冲空）：置位表示上一个字节已从 dt
+  *         寄存器搬进移位寄存器，此时才可以写入下一个字节。
+  * @param  data 待发送的单个字节
+  * @retval none
+  */
+void Drv_Usart1_SendData(uint8_t data)
+{
+  /* 1. 等待发送数据缓冲空：TDBE=1 说明可以写入新的字节 */
+  while(usart_flag_get(DISPLAY_USART, USART_TDBE_FLAG) == RESET)
+  {
+    /* 标志没置位就一直轮询等待（阻塞式） */
+  }
+
+  /* 2. 把要发送的字节写入数据寄存器，硬件自动开始串行发送 */
+  usart_data_transmit(DISPLAY_USART, data);
+}
+
+/**
+  * @brief  阻塞式串口发送一串字符串（以 '\0' 结尾）
+  * @note   内部循环调用 Drv_Usart1_SendData() 逐字节发送，直到遇到结束符。
+  * @param  str 待发送字符串首地址（需以 '\0' 结尾）
+  * @retval none
+  */
+void Drv_Usart1_SendString(const char *str)
+{
+  /* 保护：空指针直接返回，避免解引用非法地址 */
+  if(str == 0)
+  {
+    return;
+  }
+
+  /* 逐字符发送，直到遇到字符串结束符 */
+  while(*str != '\0')
+  {
+    Drv_Usart1_SendData((uint8_t)*str);   /* 发送当前字符 */
+    str++;                                /* 指针后移，指向下一个字符 */
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * printf 重定向：MicroLIB 的 printf() 内部会逐字符调用 fputc()，
+ * 在这里把它接到 USART1 的阻塞发送函数上，printf 输出即可从 PB6 发出。
+ * 前提：Keil 工程 Options -> Target -> 勾选 "Use MicroLIB"（工程当前已勾选）。
+ * ------------------------------------------------------------------------- */
+int fputc(int ch, FILE *f)
+{
+  (void)f;                              /* 不使用 FILE 参数，仅屏蔽未用变量警告 */
+  Drv_Usart1_SendData((uint8_t)ch);     /* 把要输出的字符从串口1发出去 */
+  return ch;                            /* 返回成功发出的字符，printf 据此计数 */
 }

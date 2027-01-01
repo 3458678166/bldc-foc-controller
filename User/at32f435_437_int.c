@@ -158,7 +158,7 @@ void TMR6_DAC_GLOBAL_IRQHandler(void)
 void DMA1_Channel1_IRQHandler(void)
 {
   /* 交给驱动层处理：清完成标志、关通道、置发送空闲标记 */
-  Drv_DMA1_TxIsr();
+
 }
 
 /**
