@@ -17,7 +17,7 @@ extern "C" {
 
 /* includes ------------------------------------------------------------------*/
 #include "at32f435_437.h"           /* 提供 uint8_t / uint16_t 等标准类型 */
-
+#include <stdio.h>
 /* exported functions ------------------------------------------------------- */
 
 /**
@@ -26,7 +26,7 @@ extern "C" {
   * @param  none
   * @retval none
   */
-void Drv_datadisplay_Init(void);
+void Drv_dataDisplay_Init(void);
 
 /**
   * @brief  USART1 初始化（PB6 TX，PB7 RX，115200 8N1 无校验）
@@ -51,21 +51,8 @@ void Drv_DMA1_Init(void);
   */
 void Drv_Usart1_SendData(uint8_t data);
 
-/**
-  * @brief  阻塞式串口发送一串字符串（以 '\0' 结尾）
-  * @note   内部循环调用 Drv_Usart1_SendData() 逐字节发送，直到遇到结束符。
-  * @param  str 待发送字符串首地址（需以 '\0' 结尾）
-  * @retval none
-  */
-void Drv_Usart1_SendString(const char *str);
 
-/**
-  * @brief  通过 DMA 发送一串数据（非阻塞，函数立即返回）
-  * @param  data 待发送数据首地址（搬运期间不可修改）
-  * @param  len  待发送字节数
-  * @retval none
-  */
-void Drv_Usart1_SendDma(const uint8_t *data, uint16_t len);
+void Drv_Usart1_SendString(const char *str);
 
 /**
   * @brief  DMA 发送完成中断回调，由 DMA1_Channel1_IRQHandler 调用
@@ -73,6 +60,18 @@ void Drv_Usart1_SendDma(const uint8_t *data, uint16_t len);
   * @retval none
   */
 void Drv_DMA1_TxIsr(void);
+
+/**
+  * @brief  查询串口发送是否仍在进行（非阻塞）
+  * @note   只读内部状态变量，不访问硬件寄存器、不等待，
+  *         适合在主循环里做“发送完再发下一包”的节流判断。
+  * @param  none
+  * @retval 0：双缓冲已全部发完，可以开始下一包
+  * @retval 1：还有数据在排队或 DMA 正在搬运
+  */
+uint8_t Drv_Usart1_TxBusy(void);
+
+
 
 #ifdef __cplusplus
 }

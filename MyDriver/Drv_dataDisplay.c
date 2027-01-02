@@ -11,8 +11,6 @@
   */
 
 /* includes ------------------------------------------------------------------*/
-#include <stdio.h>                  /* 提供 printf / fputc 所需声明 */
-#include "at32f435_437.h"           /* AT32F435/437 设备头文件（含 GPIO/CRM/USART 库） */
 #include "Drv_dataDisplay.h"        /* 本驱动接口声明 */
 
 /* private macros ------------------------------------------------------------*/
@@ -36,8 +34,8 @@
 #define DISPLAY_USART_PULL          GPIO_PULL_NONE              /* 不使用内部上下拉 */
 #define DISPLAY_USART_DRIVE         GPIO_DRIVE_STRENGTH_STRONGER /* 串口通信选较强驱动 */
 
-/* 串口通信参数定义：默认 115200 8N1 无校验 */
-#define DISPLAY_USART_BAUDRATE      115200UL                /* 波特率，需与上位机串口助手一致 */
+/* 串口通信参数定义：921600 8N1 无校验（需系统时钟已切到 288MHz，APB2=144MHz） */
+#define DISPLAY_USART_BAUDRATE      921600UL                /* 波特率，需与上位机串口助手一致 */
 #define DISPLAY_USART_DATA_BITS     USART_DATA_8BITS        /* 数据位 8 位 */
 #define DISPLAY_USART_STOP_BITS     USART_STOP_1_BIT        /* 停止位 1 位 */
 #define DISPLAY_USART_PARITY        USART_PARITY_NONE       /* 校验位：无 */
@@ -52,10 +50,114 @@
 #define DISPLAY_DMA_IRQn            DMA1_Channel1_IRQn          /* DMA1 通道1 中断号 */
 #define DISPLAY_DMA_IRQ_PRIO        6                           /* 中断优先级：数字越大越低，低于 FOC，高于 TMR6 */
 
+/* 双缓冲发送定义：两块缓冲区交替使用，一块由 DMA 搬运、另一块由 CPU 写入 */
+#define DISPLAY_TX_BUF_NUM          2U                      /* 缓冲区块数：双缓冲固定 2 块 */
+#define DISPLAY_TX_BUF_SIZE         128U                    /* 每块缓冲区字节数 */
+
+/* 缓冲区状态定义 */
+#define DISPLAY_TX_FREE             0U                      /* 空闲：CPU 可写 */
+#define DISPLAY_TX_READY            1U                      /* 已填好：等待 DMA 搬运 */
+#define DISPLAY_TX_SENDING          2U                      /* 发送中：DMA 正在搬运 */
+
 /* private variables ----------------------------------------------------------*/
 static volatile uint8_t s_dma_tx_done = 1;  /* DMA 发送状态：1=空闲可发，0=正在搬运，volatile 供中断修改 */
 
+static uint8_t  s_tx_buf[DISPLAY_TX_BUF_NUM][DISPLAY_TX_BUF_SIZE]; /* 双缓冲数据区（全局，DMA 搬运期间必须常驻） */
+static volatile uint16_t s_tx_len[DISPLAY_TX_BUF_NUM]; /* 每块缓冲区已写入的字节数，中断回调也会改写，须 volatile */
+static volatile uint8_t s_tx_state[DISPLAY_TX_BUF_NUM] = {DISPLAY_TX_FREE, DISPLAY_TX_FREE}; /* 每块状态，volatile 供中断修改 */
+static volatile uint8_t s_tx_wr_idx = 0U;            /* CPU 当前正在写入的缓冲区下标 */
+static volatile uint8_t s_tx_dma_idx = 0U;           /* DMA 当前正在搬运的缓冲区下标 */
+static volatile uint16_t s_tx_lost_cnt = 0U;         /* 缓冲区满时被丢弃的字符计数（供调试观察） */
+
 /* private functions ---------------------------------------------------------*/
+
+/**
+  * @brief  尝试启动一次 DMA 发送（内部辅助函数）
+  * @note   只有“DMA 空闲 + 存在已填好的缓冲区”时才真正启动，否则立即返回。
+  *         启动流程：关通道 -> 写源地址和字节数 -> 清标志 -> 开通道。
+  *         注意：AT32 要求修改 maddr / dtcnt 前通道必须处于关闭状态。
+  * @param  none
+  * @retval none
+  */
+static void Drv_Usart1_Kick(void)
+{
+  uint8_t i;                                     /* 遍历缓冲区下标的循环变量 */
+  uint8_t next = DISPLAY_TX_BUF_NUM;             /* 找到的待发缓冲区下标，初值为“无” */
+
+  /* 保护 1：DMA 正在搬运，不重复启动 */
+  if(s_dma_tx_done == 0U)
+  {
+    return;
+  }
+
+  /* 找一块状态为 READY（已填好待发送）的缓冲区 */
+  for(i = 0U; i < DISPLAY_TX_BUF_NUM; i++)
+  {
+    if(s_tx_state[i] == DISPLAY_TX_READY)
+    {
+      next = i;                                  /* 记下这块的下标 */
+      break;                                     /* 找到一个就够了，退出循环 */
+    }
+  }
+
+  /* 保护 2：没有任何待发块，直接返回 */
+  if(next >= DISPLAY_TX_BUF_NUM)
+  {
+    return;
+  }
+
+  /* 保护 3：长度为 0 的块不启动，避免空搬运立刻触发完成中断 */
+  if(s_tx_len[next] == 0U)
+  {
+    s_tx_state[next] = DISPLAY_TX_FREE;          /* 状态回退为空闲，避免一直挂着 */
+    return;
+  }
+
+  s_tx_dma_idx = next;                           /* 记下本次 DMA 搬运哪一块（中断里要用） */
+  s_tx_state[next] = DISPLAY_TX_SENDING;         /* 该块交给 DMA，状态改为发送中 */
+  s_dma_tx_done = 0U;                            /* 标记 DMA 忙 */
+
+  dma_channel_enable(DISPLAY_DMA_CHANNEL, FALSE);          /* 先关通道才能改寄存器 */
+  DISPLAY_DMA_CHANNEL->maddr = (uint32_t)s_tx_buf[next];   /* 源地址：本次要发的缓冲区 */
+  DISPLAY_DMA_CHANNEL->dtcnt_bit.cnt = s_tx_len[next];     /* 传输个数：该块的有效字节数 */
+  dma_flag_clear(DISPLAY_DMA_GL_FLAG);                     /* 清残留标志，防止立刻误判完成 */
+  dma_channel_enable(DISPLAY_DMA_CHANNEL, TRUE);           /* 启动通道，由 USART1 请求驱动搬运 */
+}
+
+/**
+  * @brief  提交当前写缓冲区并切换写块（内部辅助函数）
+  * @note   把 CPU 当前写满/写完一行的块标记为 READY（待发送），
+  *         若另一块空闲则切换过去继续写；最后尝试启动 DMA 发送。
+  * @param  none
+  * @retval none
+  */
+static void Drv_Usart1_Submit(void)
+{
+  uint8_t cur = s_tx_wr_idx;                     /* 当前正在写的缓冲区下标 */
+  uint8_t other = (uint8_t)(cur ^ 1U);           /* 双缓冲只有 2 块，另一块就是 cur^1 */
+
+  /* 保护 1：当前块没有数据，无需提交 */
+  if(s_tx_len[cur] == 0U)
+  {
+    return;
+  }
+
+  /* 保护 2：当前块状态不是 FREE（已被占用），不重复提交 */
+  if(s_tx_state[cur] != DISPLAY_TX_FREE)
+  {
+    return;
+  }
+
+  s_tx_state[cur] = DISPLAY_TX_READY;            /* 标记为“已填好，等待 DMA 搬运” */
+
+  /* 另一块空闲就切过去写；不空闲则 wr_idx 保持不动（fputc 会检测到不可写而丢字符） */
+  if(s_tx_state[other] == DISPLAY_TX_FREE)
+  {
+    s_tx_wr_idx = other;                         /* 切换到另一块作为新的写缓冲区 */
+  }
+
+  Drv_Usart1_Kick();                             /* 若 DMA 空闲，立即启动本次搬运 */
+}
 
 /**
   * @brief  数据上位机显示串口初始化（USART1：PB6 TX，PB7 RX）
@@ -149,8 +251,15 @@ void Drv_DMA1_Init(void)
   /* 7. 使能 USART1 的 DMA 发送请求，否则串口不会向 DMA 发出搬运请求 */
   usart_dma_transmitter_enable(DISPLAY_USART, TRUE);
 
-  /* 8. 标记为空闲，允许上层开始第一次 DMA 发送 */
-  s_dma_tx_done = 1;
+  /* 8. 显式复位双缓冲状态，保证重复初始化后状态也是干净的 */
+  s_tx_state[0] = DISPLAY_TX_FREE;               /* 第 0 块：空闲可写 */
+  s_tx_state[1] = DISPLAY_TX_FREE;               /* 第 1 块：空闲可写 */
+  s_tx_len[0] = 0U;                              /* 第 0 块长度清零 */
+  s_tx_len[1] = 0U;                              /* 第 1 块长度清零 */
+  s_tx_wr_idx = 0U;                              /* CPU 从第 0 块开始写 */
+  s_tx_dma_idx = 0U;                             /* DMA 下标复位 */
+  s_tx_lost_cnt = 0U;                            /* 丢字符计数清零 */
+  s_dma_tx_done = 1U;                            /* 标记空闲，允许上层开始第一次 DMA 发送 */
 }
 
 /**
@@ -159,7 +268,7 @@ void Drv_DMA1_Init(void)
   * @param  none
   * @retval none
   */
-void Drv_datadisplay_Init(void)
+void Drv_dataDisplay_Init(void)
 {
   Drv_Usart1_Init();        /* 1. 先配好 USART1 引脚、参数并使能 */
   Drv_DMA1_Init();          /* 2. 再配 DMA1 通道1 绑定 USART1_TX 请求 */
@@ -193,28 +302,105 @@ void Drv_Usart1_SendData(uint8_t data)
   */
 void Drv_Usart1_SendString(const char *str)
 {
-  /* 保护：空指针直接返回，避免解引用非法地址 */
-  if(str == 0)
+  if(str == 0)                          /* 保护：空指针直接返回，避免解引用非法地址 */
   {
     return;
   }
 
-  /* 逐字符发送，直到遇到字符串结束符 */
   while(*str != '\0')
   {
-    Drv_Usart1_SendData((uint8_t)*str);   /* 发送当前字符 */
-    str++;                                /* 指针后移，指向下一个字符 */
+    Drv_Usart1_SendData((uint8_t)*str); /* 发送当前字符 */
+    str++;                              /* 指针后移，指向下一个字符 */
   }
 }
 
-/* ---------------------------------------------------------------------------
- * printf 重定向：MicroLIB 的 printf() 内部会逐字符调用 fputc()，
- * 在这里把它接到 USART1 的阻塞发送函数上，printf 输出即可从 PB6 发出。
- * 前提：Keil 工程 Options -> Target -> 勾选 "Use MicroLIB"（工程当前已勾选）。
- * ------------------------------------------------------------------------- */
+/**
+  * @brief  printf 重定向入口（MicroLIB 逐字符调用，非阻塞版）
+  * @note   本函数不再等待串口，只把字符写入双缓冲的当前写块：
+  *         1. 写块已满 -> 先 Submit() 提交给 DMA，再尝试切到另一块写；
+  *         2. 写块被占用或仍满（两块都在排队/发送）-> 丢弃该字符并累加丢字符计数；
+  *         3. 写入字符后若遇到 '\n' -> 立即 Submit()，保证一行能及时发出。
+  *         因此函数执行时间固定（无 while 等待），不会卡住主循环。
+  * @param  ch 待输出字符
+  * @param  f  输出流（此处不使用）
+  * @retval 实际输出的字符（即使被丢弃也返回 ch，避免 printf 认为出错）
+  */
 int fputc(int ch, FILE *f)
 {
-  (void)f;                              /* 不使用 FILE 参数，仅屏蔽未用变量警告 */
-  Drv_Usart1_SendData((uint8_t)ch);     /* 把要输出的字符从串口1发出去 */
-  return ch;                            /* 返回成功发出的字符，printf 据此计数 */
+  uint8_t cur;                          /* 当前可写缓冲区块的下标 */
+
+  (void)f;                              /* 不使用 FILE 参数，屏蔽未用变量警告 */
+
+  cur = s_tx_wr_idx;                    /* 取出 CPU 当前正在写的块 */
+
+  /* 1. 当前写块已写满：先提交给 DMA，再重新取一次写块下标 */
+  if(s_tx_len[cur] >= DISPLAY_TX_BUF_SIZE)
+  {
+    Drv_Usart1_Submit();                /* 满块标记为 READY 并尝试启动 DMA，内部会尝试切块 */
+    cur = s_tx_wr_idx;                  /* 提交后写块可能已切换，重新取 */
+  }
+
+  /* 保护：写块被占用（另一块还在发送/排队）或仍然写满，丢弃本字符且绝不等待 */
+  if((s_tx_state[cur] != DISPLAY_TX_FREE) || (s_tx_len[cur] >= DISPLAY_TX_BUF_SIZE))
+  {
+    s_tx_lost_cnt++;                    /* 累加丢字符计数，便于调试观察 */
+    return ch;                          /* 直接返回，调用方无感知，不阻塞 */
+  }
+
+  /* 2. 把字符写入当前写块的末尾，长度加 1 */
+  s_tx_buf[cur][s_tx_len[cur]] = (uint8_t)ch;
+  s_tx_len[cur]++;
+
+  /* 3. 遇到换行符立即提交，行缓冲：保证一整行尽快从串口发出去 */
+  if(ch == '\n')
+  {
+    Drv_Usart1_Submit();
+  }
+
+  return ch;                            /* 返回成功处理的字符，printf 据此计数 */
+}
+
+/**
+  * @brief  查询串口发送是否仍在进行（非阻塞）
+  * @note   只读内部状态变量：DMA 空闲标记 + 两块缓冲区是否都回到 FREE。
+  *         判定为“忙”的情况：DMA 正在搬运，或任意一块处于 READY/SENDING。
+  *         全程无循环等待、无硬件寄存器访问，开销只有几次内存读取，
+  *         可在主循环中高频调用。
+  * @param  none
+  * @retval 0：双缓冲已全部发完，可以开始下一包
+  * @retval 1：还有数据在排队或 DMA 正在搬运
+  */
+uint8_t Drv_Usart1_TxBusy(void)
+{
+  /* 任意一项非空闲即视为忙：DMA 搬运中 / 第 0 块被占用 / 第 1 块被占用 */
+  if((s_dma_tx_done == 0U)
+     || (s_tx_state[0] != DISPLAY_TX_FREE)
+     || (s_tx_state[1] != DISPLAY_TX_FREE))
+  {
+    return 1U;                            /* 仍在发送或排队，上层应跳过本次发送 */
+  }
+
+  return 0U;                              /* 全部发完，允许上层发起下一包 */
+}
+
+/**
+  * @brief  DMA 发送完成中断回调，由 DMA1_Channel1_IRQHandler 调用
+  * @note   清完成标志 -> 关通道 -> 把刚发完的块还回 FREE -> 尝试启动下一块。
+  *         执行时间极短，真正的数据搬运由 DMA 硬件在前台完成。
+  * @param  none
+  * @retval none
+  */
+void Drv_DMA1_TxIsr(void)
+{
+  if(dma_flag_get(DISPLAY_DMA_FDT_FLAG) != RESET)     /* 确认是传输完成中断 */
+  {
+    dma_flag_clear(DISPLAY_DMA_FDT_FLAG);             /* 清标志，否则反复进中断 */
+    dma_channel_enable(DISPLAY_DMA_CHANNEL, FALSE);   /* 关闭通道，下次发送需重新启动 */
+
+    s_tx_state[s_tx_dma_idx] = DISPLAY_TX_FREE;       /* 刚发完的块还回空闲，CPU 可以重新写 */
+    s_tx_len[s_tx_dma_idx] = 0U;                      /* 长度清零，为下次写入做准备 */
+    s_dma_tx_done = 1U;                               /* 标记 DMA 空闲 */
+
+    Drv_Usart1_Kick();                                /* 另一块若已填好，立即接着发 */
+  }
 }

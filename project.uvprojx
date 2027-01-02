@@ -769,6 +769,26 @@
               <FilePath>.\MyDriver\Drv_dataDisplay.h</FilePath>
             </File>
             <File>
+              <FileName>Drv_PwmMotor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\MyDriver\Drv_PwmMotor.c</FilePath>
+            </File>
+            <File>
+              <FileName>Drv_PwmMotor.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\MyDriver\Drv_PwmMotor.h</FilePath>
+            </File>
+            <File>
+              <FileName>Drv_ReadEncoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\MyDriver\Drv_ReadEncoder.c</FilePath>
+            </File>
+            <File>
+              <FileName>Drv_ReadEncoder.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\MyDriver\Drv_ReadEncoder.h</FilePath>
+            </File>
+            <File>
               <FileName>MyDriver.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\MyDriver\MyDriver.c</FilePath>
